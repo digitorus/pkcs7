@@ -638,6 +638,9 @@ func TestSignRSAPSS(t *testing.T) {
 					if err == nil {
 						t.Fatal("Added the signer, expected an error")
 					}
+					if n := len(toBeSigned.sd.DigestAlgorithmIdentifiers); n != 0 {
+						t.Fatalf("Failed signer left %d digest algorithms behind", n)
+					}
 					return
 				}
 				if err != nil {

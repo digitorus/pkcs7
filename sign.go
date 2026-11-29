@@ -190,9 +190,6 @@ func (sd *SignedData) AddSignerChain(ee *x509.Certificate, keyOrSigner interface
 		// the first parent is the issuer
 		ias.IssuerName = asn1.RawValue{FullBytes: parents[0].RawSubject}
 	}
-	sd.sd.DigestAlgorithmIdentifiers = append(sd.sd.DigestAlgorithmIdentifiers,
-		pkix.AlgorithmIdentifier{Algorithm: algorithm.digestOID},
-	)
 	hash, err := getHashForOID(algorithm.digestOID)
 	if err != nil {
 		return err
@@ -259,6 +256,7 @@ func (sd *SignedData) AddSignerChain(ee *x509.Certificate, keyOrSigner interface
 			sd.certs = append(sd.certs, parents...)
 		}
 	}
+	sd.sd.DigestAlgorithmIdentifiers = append(sd.sd.DigestAlgorithmIdentifiers, pkix.AlgorithmIdentifier{Algorithm: algorithm.digestOID})
 	sd.sd.SignerInfos = append(sd.sd.SignerInfos, signerInfo)
 	return nil
 }
@@ -278,7 +276,6 @@ func (sd *SignedData) SignWithoutAttr(ee *x509.Certificate, keyOrSigner interfac
 	if err != nil {
 		return err
 	}
-	sd.sd.DigestAlgorithmIdentifiers = append(sd.sd.DigestAlgorithmIdentifiers, pkix.AlgorithmIdentifier{Algorithm: algorithm.digestOID})
 	hash, err := getHashForOID(algorithm.digestOID)
 	if err != nil {
 		return err
@@ -308,6 +305,7 @@ func (sd *SignedData) SignWithoutAttr(ee *x509.Certificate, keyOrSigner interfac
 	}
 	// create signature of signed attributes
 	sd.certs = append(sd.certs, ee)
+	sd.sd.DigestAlgorithmIdentifiers = append(sd.sd.DigestAlgorithmIdentifiers, pkix.AlgorithmIdentifier{Algorithm: algorithm.digestOID})
 	sd.sd.SignerInfos = append(sd.sd.SignerInfos, signerInfo)
 	return nil
 }
