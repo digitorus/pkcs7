@@ -603,6 +603,7 @@ func TestSignRSAPSS(t *testing.T) {
 		"reports PKCS #1 v1.5":                      {certSigAlg: x509.SHA256WithRSA, digestOID: OIDDigestAlgorithmSHA256, reports: x509.SHA256WithRSA, wantSigAlg: x509.SHA256WithRSA},
 		"PSS-only signer that reports nothing":      {certSigAlg: x509.SHA256WithRSA, digestOID: OIDDigestAlgorithmSHA256, pssOnly: true, wantErr: true},
 		"reports PSS with another hash":             {certSigAlg: x509.SHA256WithRSA, digestOID: OIDDigestAlgorithmSHA384, reports: x509.SHA256WithRSAPSS, wantErr: true},
+		"reports PSS, ECDSA SHA-256 digest alias":   {certSigAlg: x509.SHA256WithRSA, digestOID: OIDDigestAlgorithmECDSASHA256, reports: x509.SHA256WithRSAPSS, wantErr: true},
 		"PKCS #1 v1.5-only signer that reports PSS": {certSigAlg: x509.SHA256WithRSA, digestOID: OIDDigestAlgorithmSHA256, pkcs1Only: true, reports: x509.SHA256WithRSAPSS, wantErr: true},
 		"ECDSA key that reports PSS":                {certSigAlg: x509.ECDSAWithSHA256, digestOID: OIDDigestAlgorithmSHA256, reports: x509.SHA256WithRSAPSS, wantErr: true},
 	}

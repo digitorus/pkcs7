@@ -421,9 +421,12 @@ func getCMSSignerAlgorithm(keyOrSigner interface{}, digestOID, configuredSignatu
 		return cmsSignerAlgorithm{digestOID: OIDDigestAlgorithmSHA512, signatureOID: algorithm.oid, mode: cmsSigningModeMLDSA}, nil
 	}
 
-	if pssHash, ok := rsaPSSHash(signer); ok {
-		if hash, err := getHashForOID(digestOID); err != nil || hash != pssHash {
-			return cmsSignerAlgorithm{}, fmt.Errorf("pkcs7: signer signs RSASSA-PSS with %s, but the digest algorithm is %q", pssHash, digestOID.String())
+	if pssHash, pssDigestOID, ok := rsaPSSHash(signer); ok {
+		// Verify needs the digest algorithm to be the plain SHA-2 OID of the
+		// RSASSA-PSS hash, so an ECDSA alias such as
+		// OIDDigestAlgorithmECDSASHA256 does not do.
+		if !digestOID.Equal(pssDigestOID) {
+			return cmsSignerAlgorithm{}, fmt.Errorf("pkcs7: signer signs RSASSA-PSS with %s, which needs digest algorithm %q, not %q", pssHash, pssDigestOID.String(), digestOID.String())
 		}
 		if _, ok := signer.Public().(*rsa.PublicKey); !ok {
 			return cmsSignerAlgorithm{}, fmt.Errorf("pkcs7: RSASSA-PSS needs an RSA key, got %T", signer.Public())
@@ -451,21 +454,22 @@ func getCMSSignerAlgorithm(keyOrSigner interface{}, digestOID, configuredSignatu
 }
 
 // rsaPSSHash returns the hash of a SignatureAlgorithmSigner that signs
-// RSASSA-PSS, and false for any other signer.
-func rsaPSSHash(signer crypto.Signer) (crypto.Hash, bool) {
+// RSASSA-PSS and the digest algorithm OID of that hash, and false for any
+// other signer.
+func rsaPSSHash(signer crypto.Signer) (crypto.Hash, asn1.ObjectIdentifier, bool) {
 	algorithmSigner, ok := signer.(SignatureAlgorithmSigner)
 	if !ok {
-		return 0, false
+		return 0, nil, false
 	}
 	switch algorithmSigner.X509SignatureAlgorithm() {
 	case x509.SHA256WithRSAPSS:
-		return crypto.SHA256, true
+		return crypto.SHA256, OIDDigestAlgorithmSHA256, true
 	case x509.SHA384WithRSAPSS:
-		return crypto.SHA384, true
+		return crypto.SHA384, OIDDigestAlgorithmSHA384, true
 	case x509.SHA512WithRSAPSS:
-		return crypto.SHA512, true
+		return crypto.SHA512, OIDDigestAlgorithmSHA512, true
 	default:
-		return 0, false
+		return 0, nil, false
 	}
 }
 
