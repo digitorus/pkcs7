@@ -5,7 +5,6 @@ import (
 	"crypto"
 	"crypto/dsa"
 	"crypto/ed25519"
-	"crypto/fips140"
 	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/rsa"
@@ -166,8 +165,9 @@ func (sd *SignedData) AddSigner(ee *x509.Certificate, keyOrSigner interface{}, c
 //
 // The signature algorithm used to hash the data is the one of the end-entity
 // certificate. The signer can be either a crypto.Signer or crypto.PrivateKey.
-// An RSA signature that does not verify against the end-entity certificate's
-// key under the declared scheme returns an error.
+// When the end-entity certificate has an RSA key, a signature that does not
+// verify against it under the scheme pkcs7 asked the signer for returns an
+// error.
 func (sd *SignedData) AddSignerChain(ee *x509.Certificate, keyOrSigner interface{}, parents []*x509.Certificate, config SignerInfoConfig) error {
 	algorithm, err := getCMSSignerAlgorithm(keyOrSigner, sd.digestOid, nil)
 	if err != nil {
@@ -270,8 +270,9 @@ func (sd *SignedData) AddSignerChain(ee *x509.Certificate, keyOrSigner interface
 // This function is needed to sign old Android APKs, something you probably
 // shouldn't do unless you're maintaining backward compatibility for old
 // applications. The signer can be either a crypto.Signer or crypto.PrivateKey.
-// An RSA signature that does not verify against the end-entity certificate's
-// key under the declared scheme returns an error.
+// When the end-entity certificate has an RSA key, a signature that does not
+// verify against it under the scheme pkcs7 asked the signer for returns an
+// error.
 func (sd *SignedData) SignWithoutAttr(ee *x509.Certificate, keyOrSigner interface{}, config SignerInfoConfig) error {
 	algorithm, err := getCMSSignerAlgorithm(keyOrSigner, sd.digestOid, sd.encryptionOid)
 	if err != nil {
@@ -517,24 +518,20 @@ func (algorithm cmsSignerAlgorithm) sign(keyOrSigner interface{}, data []byte, d
 	}
 }
 
-// checkRSASignature verifies an RSA signature against the certificate's key
-// under the scheme the SignerInfo declares. A signer that signs with another
-// scheme than declared, such as an HSM that only signs RSASSA-PSS behind a
-// signer that does not implement SignatureAlgorithmSigner, then fails here
-// instead of producing a SignerInfo that does not verify.
+// checkRSASignature verifies a signature against the certificate's RSA key,
+// as RSASSA-PSS in RSASSA-PSS mode and as PKCS #1 v1.5 otherwise. A signer
+// that signs with the other scheme, such as an HSM that only signs RSASSA-PSS
+// behind a signer that does not implement SignatureAlgorithmSigner, then fails
+// here instead of producing a SignerInfo that does not verify. It skips
+// certificates without an RSA key, and it does not compare the mode with the
+// signature algorithm the SignerInfo declares.
+//
+// Only a signature that does not verify fails. A key that crypto/rsa refuses
+// to verify with, such as one below 1024 bits or one FIPS 140-only mode does
+// not allow, passes, since an external signer may still sign with it.
 func (algorithm cmsSignerAlgorithm) checkRSASignature(ee *x509.Certificate, data []byte, hash crypto.Hash, signature []byte) error {
 	publicKey, ok := ee.PublicKey.(*rsa.PublicKey)
 	if !ok {
-		return nil
-	}
-	// crypto/rsa refuses to verify with keys below 1024 bits, and below 2048
-	// bits in FIPS 140-only mode, while an external signer may still sign
-	// with them.
-	minimumBits := 1024
-	if fips140.Enforced() {
-		minimumBits = 2048
-	}
-	if publicKey.N.BitLen() < minimumBits {
 		return nil
 	}
 	h := hash.New()
@@ -542,11 +539,11 @@ func (algorithm cmsSignerAlgorithm) checkRSASignature(ee *x509.Certificate, data
 	digest := h.Sum(nil)
 	switch algorithm.mode {
 	case cmsSigningModeRSAPSS:
-		if err := rsa.VerifyPSS(publicKey, hash, digest, signature, &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash}); err != nil {
+		if err := rsa.VerifyPSS(publicKey, hash, digest, signature, &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash}); errors.Is(err, rsa.ErrVerification) {
 			return fmt.Errorf("pkcs7: signature does not verify as RSASSA-PSS with %s and a salt as long as its hash: %w", hash, err)
 		}
 	case cmsSigningModePreHashed:
-		if err := rsa.VerifyPKCS1v15(publicKey, hash, digest, signature); err != nil {
+		if err := rsa.VerifyPKCS1v15(publicKey, hash, digest, signature); errors.Is(err, rsa.ErrVerification) {
 			return fmt.Errorf("pkcs7: signature does not verify as PKCS #1 v1.5 with %s: %w", hash, err)
 		}
 	}
