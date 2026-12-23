@@ -260,8 +260,14 @@ func parseSignedData(data []byte) (*PKCS7, error) {
 	// Compound octet string
 	if compound.IsCompound {
 		if compound.Tag == 4 {
-			if _, err = asn1.Unmarshal(compound.Bytes, &content); err != nil {
-				return nil, err
+			// BER may split the content into several OCTET STRING segments
+			content = unsignedData{}
+			for rest := compound.Bytes; len(rest) > 0; {
+				var segment []byte
+				if rest, err = asn1.Unmarshal(rest, &segment); err != nil {
+					return nil, err
+				}
+				content = append(content, segment...)
 			}
 		} else {
 			content = compound.Bytes
