@@ -230,11 +230,8 @@ func mlDSAAlgorithmForOID(oid asn1.ObjectIdentifier) (mlDSAAlgorithm, bool) {
 	return mlDSAAlgorithm{}, false
 }
 
-// Parse decodes a DER encoded PKCS7 package
-//
-// The returned Content is a copy, so it stays stable after Verify even if the
-// caller reuses data. Other fields, such as the certificates' Raw values, may
-// reference data directly, so data must not be modified while p7 is in use.
+// Parse decodes a BER- or DER-encoded PKCS7 package. The returned package
+// owns its encoded data, so callers may reuse the input after Parse returns.
 func Parse(data []byte) (p7 *PKCS7, err error) {
 	if len(data) == 0 {
 		return nil, errors.New("pkcs7: input data is empty")

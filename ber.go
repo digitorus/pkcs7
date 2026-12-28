@@ -78,15 +78,14 @@ func ber2der(ber []byte) ([]byte, error) {
 		return nil, errors.New("ber2der: input ber is empty")
 	}
 	// fmt.Printf("--> ber2der: Transcoding %d bytes\n", len(ber))
-	// Already-DER input (the common case) is returned without copying, so the
-	// result aliases ber. Callers that expose data which must stay stable,
-	// such as PKCS7.Content, copy it.
+	// Already-DER input needs one copy so parsed values remain valid when
+	// callers reuse the input buffer. BER transcoding creates its own buffer.
 	end, isDER, err := derScan(ber, 0, 0)
 	if err != nil {
 		return nil, err
 	}
 	if isDER {
-		return ber[:end:end], nil
+		return bytes.Clone(ber[:end]), nil
 	}
 	obj, _, err := readObject(ber, 0, 0)
 	if err != nil {

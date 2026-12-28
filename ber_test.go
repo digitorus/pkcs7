@@ -351,15 +351,15 @@ func TestBer2Der_OverlappingLengthDoS(t *testing.T) {
 	}
 }
 
-func TestBer2DerDERInputDoesNotAllocate(t *testing.T) {
+func TestBer2DerDERInputAllocatesOnce(t *testing.T) {
 	der := UnmarshalTestFixture(SignedTestFixture).Input
 	allocs := testing.AllocsPerRun(100, func() {
 		if _, err := ber2der(der); err != nil {
 			t.Fatal(err)
 		}
 	})
-	if allocs != 0 {
-		t.Fatalf("ber2der allocated %.0f times for DER input", allocs)
+	if allocs != 1 {
+		t.Fatalf("ber2der allocated %.0f times for DER input, want 1", allocs)
 	}
 }
 
@@ -375,21 +375,43 @@ func TestBer2DerNonMinimalLengthIsTranscoded(t *testing.T) {
 	}
 }
 
-func TestParseContentDoesNotAliasInput(t *testing.T) {
-	input := bytes.Clone(UnmarshalTestFixture(SignedTestFixture).Input)
+func TestParseSignedDataAfterInputReuse(t *testing.T) {
+	input := UnmarshalTestFixture(SignedTestFixture).Input
 	p7, err := Parse(input)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(p7.Content) == 0 {
-		t.Fatal("fixture has no content")
+	if err := p7.Verify(); err != nil {
+		t.Fatal(err)
 	}
-	want := bytes.Clone(p7.Content)
-	for i := range input {
-		input[i] = 0xFF
+	cert := p7.GetOnlySigner()
+	if cert == nil {
+		t.Fatal("fixture has no signer certificate")
 	}
-	if !bytes.Equal(p7.Content, want) {
-		t.Fatal("overwriting the input changed p7.Content")
+	wantCert := bytes.Clone(cert.Raw)
+	wantContent := bytes.Clone(p7.Content)
+	var wantTime time.Time
+	if err := p7.UnmarshalSignedAttribute(OIDAttributeSigningTime, &wantTime); err != nil {
+		t.Fatal(err)
+	}
+
+	clear(input)
+
+	if !bytes.Equal(p7.Content, wantContent) {
+		t.Error("reusing the input changed the parsed content")
+	}
+	if !bytes.Equal(cert.Raw, wantCert) {
+		t.Error("reusing the input changed the parsed certificate")
+	}
+	var gotTime time.Time
+	if err := p7.UnmarshalSignedAttribute(OIDAttributeSigningTime, &gotTime); err != nil {
+		t.Fatal(err)
+	}
+	if !gotTime.Equal(wantTime) {
+		t.Errorf("signing time = %v, want %v", gotTime, wantTime)
+	}
+	if err := p7.Verify(); err != nil {
+		t.Fatalf("verifying after input reuse: %v", err)
 	}
 }
 
@@ -399,6 +421,9 @@ func TestParseContentAppendDoesNotWriteIntoInput(t *testing.T) {
 	p7, err := Parse(input)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if cap(p7.Content) != len(p7.Content) {
+		t.Fatal("parsed content has spare capacity in the owned DER buffer")
 	}
 	_ = append(p7.Content, bytes.Repeat([]byte{0xAA}, 64)...)
 	if !bytes.Equal(input, orig) {

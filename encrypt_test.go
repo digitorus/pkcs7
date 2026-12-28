@@ -128,3 +128,53 @@ func TestNewOctetStringMatchesASN1Marshal(t *testing.T) {
 		}
 	}
 }
+
+func TestDecryptAfterInputReuse(t *testing.T) {
+	saved := ContentEncryptionAlgorithm
+	t.Cleanup(func() { ContentEncryptionAlgorithm = saved })
+	ContentEncryptionAlgorithm = EncryptionAlgorithmAES128GCM
+	plaintext := []byte("message encrypted before reusing the input buffer")
+
+	t.Run("EncryptedData", func(t *testing.T) {
+		key := []byte("128BitKey4AESGCM")
+		input, err := EncryptUsingPSK(plaintext, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p7, err := Parse(input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		clear(input)
+		got, err := p7.DecryptUsingPSK(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(got, plaintext) {
+			t.Fatalf("decrypted %q, want %q", got, plaintext)
+		}
+	})
+
+	t.Run("EnvelopedData", func(t *testing.T) {
+		cert, err := createTestCertificate(x509.SHA256WithRSA)
+		if err != nil {
+			t.Fatal(err)
+		}
+		input, err := Encrypt(plaintext, []*x509.Certificate{cert.Certificate})
+		if err != nil {
+			t.Fatal(err)
+		}
+		p7, err := Parse(input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		clear(input)
+		got, err := p7.Decrypt(cert.Certificate, *cert.PrivateKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(got, plaintext) {
+			t.Fatalf("decrypted %q, want %q", got, plaintext)
+		}
+	})
+}
