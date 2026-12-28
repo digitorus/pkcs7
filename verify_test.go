@@ -31,6 +31,99 @@ func TestVerify(t *testing.T) {
 	}
 }
 
+func TestVerifySegmentedContent(t *testing.T) {
+	cert, err := createTestCertificate(x509.SHA256WithRSA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := []byte("We the People")
+	toBeSigned, err := NewSignedData(content)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := toBeSigned.AddSigner(cert.Certificate, *cert.PrivateKey, SignerInfoConfig{}); err != nil {
+		t.Fatal(err)
+	}
+	signed, err := toBeSigned.Finish()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p7, err := Parse(signed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sd := p7.raw.(signedData)
+
+	parse := func(segments []byte) (*PKCS7, error) {
+		octets, err := asn1.Marshal(asn1.RawValue{Tag: asn1.TagOctetString, IsCompound: true, Bytes: segments})
+		if err != nil {
+			t.Fatal(err)
+		}
+		sd.ContentInfo.Content = asn1.RawValue{Class: 2, Tag: 0, IsCompound: true, Bytes: octets}
+		inner, err := asn1.Marshal(sd)
+		if err != nil {
+			t.Fatal(err)
+		}
+		der, err := asn1.Marshal(contentInfo{
+			ContentType: OIDSignedData,
+			Content:     asn1.RawValue{Class: 2, Tag: 0, IsCompound: true, Bytes: inner},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return Parse(der)
+	}
+
+	for _, size := range []int{len(content), 5, 1} {
+		var segments []byte
+		for rest := content; len(rest) > 0; {
+			n := min(size, len(rest))
+			segment, err := asn1.Marshal(rest[:n])
+			if err != nil {
+				t.Fatal(err)
+			}
+			segments = append(segments, segment...)
+			rest = rest[n:]
+		}
+		p7, err := parse(segments)
+		if err != nil {
+			t.Fatalf("segment size %d: %v", size, err)
+		}
+		if !bytes.Equal(p7.Content, content) {
+			t.Errorf("segment size %d: got content %q, want %q", size, p7.Content, content)
+		}
+		if err := p7.Verify(); err != nil {
+			t.Errorf("segment size %d: %v", size, err)
+		}
+	}
+
+	p7, err = parse(nil)
+	if err != nil {
+		t.Fatalf("empty content: %v", err)
+	}
+	if p7.Content == nil || len(p7.Content) != 0 {
+		t.Errorf("empty content: got %#v, want an empty slice", p7.Content)
+	}
+
+	// a segment appended after signing is part of the content
+	signedSegment, err := asn1.Marshal(content)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p7, err = parse(append(signedSegment, 0x04, 0x01, '!'))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p7.Verify(); err == nil {
+		t.Error("verified content with an appended segment")
+	}
+
+	// an INTEGER is not a valid segment
+	if _, err := parse([]byte{0x04, 0x01, 'W', 0x02, 0x01, 0x01}); err == nil {
+		t.Error("parsed content with a segment that is not an OCTET STRING")
+	}
+}
+
 func TestVerifyWindowsECPublicKeySignerInfo(t *testing.T) {
 	// Produced by Windows Set-AuthenticodeSignature. Windows encodes
 	// id-ecPublicKey with NULL parameters in SignerInfo.signatureAlgorithm.
