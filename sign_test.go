@@ -4,10 +4,14 @@ import (
 	"bytes"
 	"crypto"
 	"crypto/dsa"
+	"crypto/rand"
+	"crypto/rsa"
 	"crypto/x509"
 	"encoding/asn1"
 	"encoding/pem"
+	"errors"
 	"fmt"
+	"io"
 	"math/big"
 	"os"
 	"os/exec"
@@ -507,4 +511,182 @@ func fromHex(s string) *big.Int {
 		panic(s)
 	}
 	return result
+}
+
+// messageOnlySigner signs only through SignMessage, as a remote signing
+// service that hashes the data itself does, and reports algorithm.
+type messageOnlySigner struct {
+	key       *rsa.PrivateKey
+	algorithm x509.SignatureAlgorithm
+}
+
+func (s messageOnlySigner) Public() crypto.PublicKey { return s.key.Public() }
+
+func (s messageOnlySigner) X509SignatureAlgorithm() x509.SignatureAlgorithm { return s.algorithm }
+
+func (s messageOnlySigner) Sign(io.Reader, []byte, crypto.SignerOpts) ([]byte, error) {
+	return nil, errors.New("Sign called with a digest, expected SignMessage")
+}
+
+func (s messageOnlySigner) SignMessage(rand io.Reader, msg []byte, opts crypto.SignerOpts) ([]byte, error) {
+	h := opts.HashFunc().New()
+	h.Write(msg)
+	return s.key.Sign(rand, h.Sum(nil), opts)
+}
+
+func TestSignHandsMessageSignerTheData(t *testing.T) {
+	cert, err := createTestCertificate(x509.SHA256WithRSA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	toBeSigned, err := NewSignedData([]byte("Hello World"))
+	if err != nil {
+		t.Fatalf("Cannot initialize signed data: %s", err)
+	}
+	toBeSigned.SetDigestAlgorithm(OIDDigestAlgorithmSHA256)
+	signer := messageOnlySigner{key: (*cert.PrivateKey).(*rsa.PrivateKey)}
+	if err := toBeSigned.AddSigner(cert.Certificate, signer, SignerInfoConfig{}); err != nil {
+		t.Fatalf("Cannot add signer: %s", err)
+	}
+	signed, err := toBeSigned.Finish()
+	if err != nil {
+		t.Fatalf("Cannot finish signing data: %s", err)
+	}
+	p7, err := Parse(signed)
+	if err != nil {
+		t.Fatalf("Cannot parse signed data: %v", err)
+	}
+	if err := p7.Verify(); err != nil {
+		t.Fatalf("Cannot verify signed data: %s", err)
+	}
+}
+
+// algorithmSigner reports the signature algorithm it signs with.
+type algorithmSigner struct {
+	crypto.Signer
+	algorithm x509.SignatureAlgorithm
+}
+
+func (s algorithmSigner) X509SignatureAlgorithm() x509.SignatureAlgorithm { return s.algorithm }
+
+// pssOnlySigner signs RSASSA-PSS whatever it is asked for, as an HSM with an
+// RSASSA-PSS key does.
+type pssOnlySigner struct {
+	crypto.Signer
+}
+
+func (s pssOnlySigner) Sign(rand io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
+	return s.Signer.Sign(rand, digest, &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash, Hash: opts.HashFunc()})
+}
+
+// pkcs1OnlySigner signs PKCS #1 v1.5 whatever it is asked for, as an HSM
+// with a PKCS #1 v1.5 key does.
+type pkcs1OnlySigner struct {
+	crypto.Signer
+}
+
+func (s pkcs1OnlySigner) Sign(rand io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
+	return s.Signer.Sign(rand, digest, opts.HashFunc())
+}
+
+func TestSignRSAPSS(t *testing.T) {
+	tests := map[string]struct {
+		certSigAlg  x509.SignatureAlgorithm
+		digestOID   asn1.ObjectIdentifier
+		pssOnly     bool
+		pkcs1Only   bool
+		messageOnly bool
+		otherCert   bool
+		reports     x509.SignatureAlgorithm
+		wantSigAlg  x509.SignatureAlgorithm
+		wantErr     bool
+	}{
+		"reports PSS, SHA-256 digest":               {certSigAlg: x509.SHA256WithRSA, digestOID: OIDDigestAlgorithmSHA256, reports: x509.SHA256WithRSAPSS, wantSigAlg: x509.SHA256WithRSAPSS},
+		"reports PSS, SHA-384 digest":               {certSigAlg: x509.SHA256WithRSA, digestOID: OIDDigestAlgorithmSHA384, reports: x509.SHA384WithRSAPSS, wantSigAlg: x509.SHA384WithRSAPSS},
+		"reports PSS, SHA-512 digest":               {certSigAlg: x509.SHA512WithRSA, digestOID: OIDDigestAlgorithmSHA512, reports: x509.SHA512WithRSAPSS, wantSigAlg: x509.SHA512WithRSAPSS},
+		"PSS-only signer that reports PSS":          {certSigAlg: x509.SHA256WithRSA, digestOID: OIDDigestAlgorithmSHA256, pssOnly: true, reports: x509.SHA256WithRSAPSS, wantSigAlg: x509.SHA256WithRSAPSS},
+		"message-only signer that reports PSS":      {certSigAlg: x509.SHA256WithRSA, digestOID: OIDDigestAlgorithmSHA256, messageOnly: true, reports: x509.SHA256WithRSAPSS, wantSigAlg: x509.SHA256WithRSAPSS},
+		"reports nothing":                           {certSigAlg: x509.SHA256WithRSA, digestOID: OIDDigestAlgorithmSHA256, wantSigAlg: x509.SHA256WithRSA},
+		"reports PKCS #1 v1.5":                      {certSigAlg: x509.SHA256WithRSA, digestOID: OIDDigestAlgorithmSHA256, reports: x509.SHA256WithRSA, wantSigAlg: x509.SHA256WithRSA},
+		"PSS-only signer that reports nothing":      {certSigAlg: x509.SHA256WithRSA, digestOID: OIDDigestAlgorithmSHA256, pssOnly: true, wantErr: true},
+		"reports PSS with another hash":             {certSigAlg: x509.SHA256WithRSA, digestOID: OIDDigestAlgorithmSHA384, reports: x509.SHA256WithRSAPSS, wantErr: true},
+		"reports PSS, ECDSA SHA-256 digest alias":   {certSigAlg: x509.SHA256WithRSA, digestOID: OIDDigestAlgorithmECDSASHA256, reports: x509.SHA256WithRSAPSS, wantErr: true},
+		"PKCS #1 v1.5-only signer that reports PSS": {certSigAlg: x509.SHA256WithRSA, digestOID: OIDDigestAlgorithmSHA256, pkcs1Only: true, reports: x509.SHA256WithRSAPSS, wantErr: true},
+		"ECDSA key that reports PSS":                {certSigAlg: x509.ECDSAWithSHA256, digestOID: OIDDigestAlgorithmSHA256, reports: x509.SHA256WithRSAPSS, wantErr: true},
+		"another key's certificate":                 {certSigAlg: x509.SHA256WithRSA, digestOID: OIDDigestAlgorithmSHA256, otherCert: true, wantErr: true},
+		"another key's certificate, reports PSS":    {certSigAlg: x509.SHA256WithRSA, digestOID: OIDDigestAlgorithmSHA256, otherCert: true, reports: x509.SHA256WithRSAPSS, wantErr: true},
+	}
+	for name, test := range tests {
+		for _, withoutAttributes := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, without attributes %t", name, withoutAttributes), func(t *testing.T) {
+				cert, err := createTestCertificate(test.certSigAlg)
+				if err != nil {
+					t.Fatal(err)
+				}
+				signer := (*cert.PrivateKey).(crypto.Signer)
+				if test.pssOnly {
+					signer = pssOnlySigner{Signer: signer}
+				}
+				if test.pkcs1Only {
+					signer = pkcs1OnlySigner{Signer: signer}
+				}
+				if test.messageOnly {
+					signer = messageOnlySigner{key: (*cert.PrivateKey).(*rsa.PrivateKey), algorithm: test.reports}
+				} else if test.reports != x509.UnknownSignatureAlgorithm {
+					signer = algorithmSigner{Signer: signer, algorithm: test.reports}
+				}
+				ee := cert.Certificate
+				if test.otherCert {
+					otherKey, err := rsa.GenerateKey(rand.Reader, 2048)
+					if err != nil {
+						t.Fatal(err)
+					}
+					other := *ee
+					other.PublicKey = otherKey.Public()
+					ee = &other
+				}
+				toBeSigned, err := NewSignedData([]byte("Hello World"))
+				if err != nil {
+					t.Fatalf("Cannot initialize signed data: %s", err)
+				}
+				toBeSigned.SetDigestAlgorithm(test.digestOID)
+				if withoutAttributes {
+					err = toBeSigned.SignWithoutAttr(ee, signer, SignerInfoConfig{})
+				} else {
+					err = toBeSigned.AddSigner(ee, signer, SignerInfoConfig{})
+				}
+				if test.wantErr {
+					if err == nil {
+						t.Fatal("Added the signer, expected an error")
+					}
+					if n := len(toBeSigned.sd.DigestAlgorithmIdentifiers); n != 0 {
+						t.Fatalf("Failed signer left %d digest algorithms behind", n)
+					}
+					return
+				}
+				if err != nil {
+					t.Fatalf("Cannot add signer: %s", err)
+				}
+				signed, err := toBeSigned.Finish()
+				if err != nil {
+					t.Fatalf("Cannot finish signing data: %s", err)
+				}
+				p7, err := Parse(signed)
+				if err != nil {
+					t.Fatalf("Cannot parse signed data: %v", err)
+				}
+				signerInfo := p7.Signers[0]
+				sigAlg, err := getSignatureAlgorithm(signerInfo.DigestEncryptionAlgorithm, signerInfo.DigestAlgorithm)
+				if err != nil {
+					t.Fatalf("Cannot read the signature algorithm: %s", err)
+				}
+				if sigAlg != test.wantSigAlg {
+					t.Fatalf("Got signature algorithm %s, expected %s", sigAlg, test.wantSigAlg)
+				}
+				if err := p7.Verify(); err != nil {
+					t.Fatalf("Cannot verify signed data: %s", err)
+				}
+			})
+		}
+	}
 }
