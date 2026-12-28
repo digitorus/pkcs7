@@ -1,7 +1,6 @@
 package pkcs7
 
 import (
-	"bytes"
 	"crypto"
 	"crypto/aes"
 	"crypto/cipher"
@@ -85,26 +84,43 @@ func (eci encryptedContentInfo) decrypt(key []byte) ([]byte, error) {
 		return nil, ErrUnsupportedAlgorithm
 	}
 
-	// EncryptedContent can either be constructed of multple OCTET STRINGs
-	// or _be_ a tagged OCTET STRING
-	var cyphertext []byte
+	// A tagged OCTET STRING or a single fragment points into the parsed
+	// message. A join buffer is private to this decryption.
+	var ciphertext []byte
+	var joined bool
 	if eci.EncryptedContent.IsCompound {
-		// Complex case to concat all of the children OCTET STRINGs
-		var buf bytes.Buffer
-		cypherbytes := eci.EncryptedContent.Bytes
-		for {
-			var part []byte
-			cypherbytes, _ = asn1.Unmarshal(cypherbytes, &part)
-			buf.Write(part)
-			if cypherbytes == nil {
-				break
+		// Complex case to concat all of the children OCTET STRINGs. A single
+		// child, which is what Encrypt produces, is used without copying.
+		var part asn1.RawValue
+		fragments := eci.EncryptedContent.Bytes
+		for n := 0; len(fragments) > 0; n++ {
+			var err error
+			fragments, err = asn1.Unmarshal(fragments, &part)
+			if err != nil {
+				return nil, fmt.Errorf("pkcs7: malformed EncryptedContent: %w", err)
+			}
+			if part.Class != asn1.ClassUniversal || part.Tag != asn1.TagOctetString || part.IsCompound {
+				return nil, errors.New("pkcs7: EncryptedContent fragment is not a primitive OCTET STRING")
+			}
+			switch n {
+			case 0:
+				ciphertext = part.Bytes
+			case 1:
+				buf := make([]byte, 0, len(eci.EncryptedContent.Bytes))
+				ciphertext = append(append(buf, ciphertext...), part.Bytes...)
+				joined = true
+			default:
+				ciphertext = append(ciphertext, part.Bytes...)
 			}
 		}
-		cyphertext = buf.Bytes()
 	} else {
-		// Simple case, the bytes _are_ the cyphertext
-		cyphertext = eci.EncryptedContent.Bytes
+		// Simple case, the bytes _are_ the ciphertext
+		ciphertext = eci.EncryptedContent.Bytes
 	}
+
+	// A stream with many short or empty fragments can have more header bytes
+	// than ciphertext bytes. Keep that oversized join buffer temporary.
+	reuseJoinBuffer := joined && cap(ciphertext)-len(ciphertext) <= len(ciphertext)
 
 	var block cipher.Block
 	var err error
@@ -145,11 +161,18 @@ func (eci encryptedContentInfo) decrypt(key []byte) ([]byte, error) {
 			return nil, errors.New("pkcs7: encryption algorithm parameters are incorrect")
 		}
 
-		plaintext, err := gcm.Open(nil, params.Nonce, cyphertext, nil)
+		var dst []byte
+		if reuseJoinBuffer {
+			dst = ciphertext[:0]
+		}
+		plaintext, err := gcm.Open(dst, params.Nonce, ciphertext, nil)
 		if err != nil {
 			return nil, err
 		}
 
+		if reuseJoinBuffer {
+			plaintext = plaintext[:len(plaintext):len(plaintext)]
+		}
 		return plaintext, nil
 	}
 
@@ -157,14 +180,20 @@ func (eci encryptedContentInfo) decrypt(key []byte) ([]byte, error) {
 	if len(iv) != block.BlockSize() {
 		return nil, errors.New("pkcs7: encryption algorithm parameters are malformed")
 	}
-	if len(cyphertext) == 0 || len(cyphertext)%block.BlockSize() != 0 {
+	if len(ciphertext) == 0 || len(ciphertext)%block.BlockSize() != 0 {
 		return nil, errors.New("invalid padding")
 	}
 	mode := cipher.NewCBCDecrypter(block, iv)
-	plaintext := make([]byte, len(cyphertext))
-	mode.CryptBlocks(plaintext, cyphertext)
+	plaintext := ciphertext
+	if !reuseJoinBuffer {
+		plaintext = make([]byte, len(ciphertext))
+	}
+	mode.CryptBlocks(plaintext, ciphertext)
 	if plaintext, err = unpad(plaintext, mode.BlockSize()); err != nil {
 		return nil, err
+	}
+	if reuseJoinBuffer {
+		plaintext = plaintext[:len(plaintext):len(plaintext)]
 	}
 	return plaintext, nil
 }

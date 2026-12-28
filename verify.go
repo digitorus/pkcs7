@@ -7,6 +7,7 @@ import (
 	"encoding/asn1"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 )
 
@@ -257,6 +258,8 @@ func parseSignedData(data []byte) (*PKCS7, error) {
 			return nil, err
 		}
 	}
+	// Clip primitive views so appending to Content cannot overwrite data
+	// elsewhere in the owned DER buffer.
 	// Compound octet string
 	if compound.IsCompound {
 		if compound.Tag == 4 {
@@ -264,11 +267,11 @@ func parseSignedData(data []byte) (*PKCS7, error) {
 				return nil, err
 			}
 		} else {
-			content = compound.Bytes
+			content = slices.Clip(compound.Bytes)
 		}
 	} else {
 		// assuming this is tag 04
-		content = compound.Bytes
+		content = slices.Clip(compound.Bytes)
 	}
 	return &PKCS7{
 		Content:      content,

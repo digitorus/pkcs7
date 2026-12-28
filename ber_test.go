@@ -350,3 +350,83 @@ func TestBer2Der_OverlappingLengthDoS(t *testing.T) {
 		t.Fatal("ber2der did not return within 2s; overlapping-length DoS regressed")
 	}
 }
+
+func TestBer2DerDERInputAllocatesOnce(t *testing.T) {
+	der := UnmarshalTestFixture(SignedTestFixture).Input
+	allocs := testing.AllocsPerRun(100, func() {
+		if _, err := ber2der(der); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if allocs != 1 {
+		t.Fatalf("ber2der allocated %.0f times for DER input, want 1", allocs)
+	}
+}
+
+func TestBer2DerNonMinimalLengthIsTranscoded(t *testing.T) {
+	// The outer SEQUENCE uses a long-form length for a short value.
+	ber := []byte{0x30, 0x81, 0x03, 0x02, 0x01, 0x05, 0xFF}
+	der, err := ber2der(ber)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []byte{0x30, 0x03, 0x02, 0x01, 0x05}; !bytes.Equal(der, want) {
+		t.Fatalf("got % X, want % X", der, want)
+	}
+}
+
+func TestParseSignedDataAfterInputReuse(t *testing.T) {
+	input := UnmarshalTestFixture(SignedTestFixture).Input
+	p7, err := Parse(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p7.Verify(); err != nil {
+		t.Fatal(err)
+	}
+	cert := p7.GetOnlySigner()
+	if cert == nil {
+		t.Fatal("fixture has no signer certificate")
+	}
+	wantCert := bytes.Clone(cert.Raw)
+	wantContent := bytes.Clone(p7.Content)
+	var wantTime time.Time
+	if err := p7.UnmarshalSignedAttribute(OIDAttributeSigningTime, &wantTime); err != nil {
+		t.Fatal(err)
+	}
+
+	clear(input)
+
+	if !bytes.Equal(p7.Content, wantContent) {
+		t.Error("reusing the input changed the parsed content")
+	}
+	if !bytes.Equal(cert.Raw, wantCert) {
+		t.Error("reusing the input changed the parsed certificate")
+	}
+	var gotTime time.Time
+	if err := p7.UnmarshalSignedAttribute(OIDAttributeSigningTime, &gotTime); err != nil {
+		t.Fatal(err)
+	}
+	if !gotTime.Equal(wantTime) {
+		t.Errorf("signing time = %v, want %v", gotTime, wantTime)
+	}
+	if err := p7.Verify(); err != nil {
+		t.Fatalf("verifying after input reuse: %v", err)
+	}
+}
+
+func TestParseContentAppendDoesNotWriteIntoInput(t *testing.T) {
+	input := bytes.Clone(UnmarshalTestFixture(SignedTestFixture).Input)
+	orig := bytes.Clone(input)
+	p7, err := Parse(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cap(p7.Content) != len(p7.Content) {
+		t.Fatal("parsed content has spare capacity in the owned DER buffer")
+	}
+	_ = append(p7.Content, bytes.Repeat([]byte{0xAA}, 64)...)
+	if !bytes.Equal(input, orig) {
+		t.Fatal("appending to p7.Content wrote into the input")
+	}
+}
