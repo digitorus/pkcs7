@@ -235,3 +235,30 @@ func BenchmarkParseDecryptFragmented(b *testing.B) {
 		}
 	}
 }
+
+func BenchmarkBer2DerPrimitiveRuns(b *testing.B) {
+	const payloadSize = 1 << 20
+	for _, tc := range []struct {
+		name string
+		size int
+	}{
+		{"256BFragments", 256},
+		{"4KiBFragments", 4096},
+	} {
+		fragment, err := asn1.Marshal(benchContent(tc.size))
+		if err != nil {
+			b.Fatal(err)
+		}
+		ber := append([]byte{0x24, 0x80}, bytes.Repeat(fragment, payloadSize/tc.size)...)
+		ber = append(ber, 0, 0)
+		b.Run(tc.name, func(b *testing.B) {
+			b.ReportAllocs()
+			b.SetBytes(payloadSize)
+			for b.Loop() {
+				if _, err := ber2der(ber); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}

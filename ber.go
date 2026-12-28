@@ -16,6 +16,19 @@ type asn1Object interface {
 	encodedLen() int
 }
 
+// encodedPrimitiveRun holds consecutive primitive TLVs whose lengths
+// already use DER encoding. EncodeTo copies the run into the owned output.
+type encodedPrimitiveRun []byte
+
+func (r encodedPrimitiveRun) EncodeTo(out *bytes.Buffer) error {
+	_, err := out.Write(r)
+	return err
+}
+
+func (r encodedPrimitiveRun) encodedLen() int {
+	return len(r)
+}
+
 type asn1Structured struct {
 	tagBytes []byte
 	length   int // DER length of the encoded content
@@ -303,8 +316,12 @@ func readObject(ber []byte, offset, depth int) (asn1Object, int, error) {
 	if err != nil {
 		return nil, 0, err
 	}
+	return readObjectWithHeader(ber, h, depth)
+}
+
+func readObjectWithHeader(ber []byte, h berHeader, depth int) (asn1Object, int, error) {
 	tagStart, tagEnd, indefinite, length := h.tagStart, h.tagEnd, h.indefinite, h.length
-	offset = h.contentStart
+	offset := h.contentStart
 	contentEnd := offset + length
 	var obj asn1Object
 	if !h.constructed {
@@ -322,6 +339,7 @@ func readObject(ber []byte, offset, depth int) (asn1Object, int, error) {
 		if !indefinite {
 			ber = ber[:contentEnd]
 		}
+		runStart := offset
 		for (offset < contentEnd) || indefinite {
 			if indefinite {
 				terminated, err := isIndefiniteTermination(ber, offset)
@@ -332,14 +350,29 @@ func readObject(ber []byte, offset, depth int) (asn1Object, int, error) {
 					break
 				}
 			}
-			var subObj asn1Object
-			var err error
-			subObj, offset, err = readObject(ber, offset, depth+1)
+			child, err := readHeader(ber, offset, depth+1)
+			if err != nil {
+				return nil, 0, err
+			}
+			if !child.constructed && child.canonical {
+				offset = child.contentStart + child.length
+				continue
+			}
+			if runStart < offset {
+				subObjects = append(subObjects, encodedPrimitiveRun(ber[runStart:offset]))
+				subObjectsLen += offset - runStart
+			}
+			subObj, end, err := readObjectWithHeader(ber, child, depth+1)
 			if err != nil {
 				return nil, 0, err
 			}
 			subObjects = append(subObjects, subObj)
 			subObjectsLen += subObj.encodedLen()
+			offset, runStart = end, end
+		}
+		if runStart < offset {
+			subObjects = append(subObjects, encodedPrimitiveRun(ber[runStart:offset]))
+			subObjectsLen += offset - runStart
 		}
 		obj = asn1Structured{
 			tagBytes: ber[tagStart:tagEnd],
