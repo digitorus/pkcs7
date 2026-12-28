@@ -65,7 +65,7 @@ KJRWUR0wTWfZBPZ5hAYZjTBEAFULaYCXlQKsODSp0M1aQA==
 // fragmentEncryptedContent re-encodes the single OCTET STRING in eci's
 // EncryptedContent as OCTET STRING fragments of at most size bytes, followed
 // by extra.
-func fragmentEncryptedContent(t *testing.T, eci *encryptedContentInfo, size int, extra []byte) {
+func fragmentEncryptedContent(t testing.TB, eci *encryptedContentInfo, size int, extra []byte) {
 	t.Helper()
 	var whole asn1.RawValue
 	if _, err := asn1.Unmarshal(eci.EncryptedContent.Bytes, &whole); err != nil {
@@ -82,6 +82,7 @@ func fragmentEncryptedContent(t *testing.T, eci *encryptedContentInfo, size int,
 		ct = ct[n:]
 	}
 	eci.EncryptedContent.Bytes = append(out, extra...)
+	eci.EncryptedContent.FullBytes = nil
 }
 
 func encryptForFragmentTest(t *testing.T, mode int, plaintext []byte) ([]byte, *encryptedContentInfo) {
@@ -97,6 +98,8 @@ func encryptForFragmentTest(t *testing.T, mode int, plaintext []byte) ([]byte, *
 	switch mode {
 	case EncryptionAlgorithmDESCBC:
 		key, eci, err = encryptDESCBC(plaintext, nil)
+	case EncryptionAlgorithmAES128CBC:
+		key, eci, err = encryptAESCBC(plaintext, nil)
 	case EncryptionAlgorithmAES128GCM:
 		key, eci, err = encryptAESGCM(plaintext, nil)
 	default:
@@ -110,6 +113,7 @@ func encryptForFragmentTest(t *testing.T, mode int, plaintext []byte) ([]byte, *
 
 var fragmentTestModes = map[string]int{
 	"DES-CBC":    EncryptionAlgorithmDESCBC,
+	"AES128-CBC": EncryptionAlgorithmAES128CBC,
 	"AES128-GCM": EncryptionAlgorithmAES128GCM,
 }
 
@@ -119,6 +123,8 @@ func TestDecryptFragmentedEncryptedContent(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			key, eci := encryptForFragmentTest(t, mode, plaintext)
 			fragmentEncryptedContent(t, eci, 40, nil)
+			encryptedContent := bytes.Clone(eci.EncryptedContent.Bytes)
+
 			got, err := eci.decrypt(key)
 			if err != nil {
 				t.Fatal(err)
@@ -126,7 +132,36 @@ func TestDecryptFragmentedEncryptedContent(t *testing.T) {
 			if !bytes.Equal(got, plaintext) {
 				t.Fatalf("got %q, want %q", got, plaintext)
 			}
+			if cap(got) != len(got) {
+				t.Error("reused join buffer exposes spare capacity")
+			}
+			clear(got)
+			again, err := eci.decrypt(key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(again, plaintext) {
+				t.Fatalf("after clearing the first result, got %q, want %q", again, plaintext)
+			}
+			if !bytes.Equal(eci.EncryptedContent.Bytes, encryptedContent) {
+				t.Error("decrypt modified the retained encrypted content")
+			}
 		})
+	}
+}
+
+func TestDecryptFragmentedContentWithEmptyFragments(t *testing.T) {
+	plaintext := []byte("short message")
+	key, eci := encryptForFragmentTest(t, EncryptionAlgorithmAES128GCM, plaintext)
+	emptyFragments := bytes.Repeat([]byte{asn1.TagOctetString, 0}, 4096)
+	fragmentEncryptedContent(t, eci, 8, emptyFragments)
+	encryptedContent := bytes.Clone(eci.EncryptedContent.Bytes)
+	got, err := eci.decrypt(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, plaintext) || !bytes.Equal(eci.EncryptedContent.Bytes, encryptedContent) {
+		t.Fatal("decrypt changed the plaintext or encrypted content")
 	}
 }
 
